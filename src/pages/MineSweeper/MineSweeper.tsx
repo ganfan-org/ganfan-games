@@ -2,7 +2,7 @@ import React from 'react';
 import { dispatchOnCall, store } from '../../state/store';
 import { useStoreWithInitializer } from '../../state/storeHooks';
 import { MineItemStatus, MineSweeperStatus } from '../../types/mine-sweeper';
-import { initGame, autoSweepMine, autoSweepMineDoing } from './MineSweeper.slice';
+import { initGame, autoSweepMine, autoSweepMineDoing, BOARD } from './MineSweeper.slice';
 import { MineItemComponent } from './MineItem';
 import './mine-sweeper.less';
 import { Button } from 'antd';
@@ -36,7 +36,7 @@ export function MineSweeperGame() {
 
   let flagText = '';
   const flagCount = mines_actual.filter((item) => item.status === MineItemStatus.flag).length;
-  flagText = `Flags/Mines: ${flagCount}/99`;
+  flagText = `Flags/Mines: ${flagCount}/${BOARD.mines}`;
 
   return (
     <AppShell title='Minesweeper' wide>

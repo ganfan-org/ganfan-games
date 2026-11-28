@@ -5,6 +5,41 @@ import { store } from '../../state/store';
 
 const timeout = 50;
 
+/**
+ * Board configuration: 99 mines on a 16-row × 30-column grid.
+ */
+export const BOARD = {
+  rows: 16,
+  cols: 30,
+  mines: 99,
+} as const;
+
+const CELL_COUNT = BOARD.rows * BOARD.cols;
+
+const toRow = (index: number) => Math.floor(index / BOARD.cols);
+const toCol = (index: number) => index % BOARD.cols;
+const toIndex = (row: number, col: number) => row * BOARD.cols + col;
+
+/**
+ * Neighbor index table, computed once at module load.
+ * Corner cells have 3 neighbors, edge cells 5, inner cells 8.
+ */
+const NEIGHBORS: ReadonlyArray<ReadonlyArray<number>> = Array.from({ length: CELL_COUNT }, (_, index) => {
+  const row = toRow(index);
+  const col = toCol(index);
+  const result: number[] = [];
+  for (let dRow = -1; dRow <= 1; dRow++) {
+    for (let dCol = -1; dCol <= 1; dCol++) {
+      if (dRow === 0 && dCol === 0) continue;
+      const nextRow = row + dRow;
+      const nextCol = col + dCol;
+      if (nextRow < 0 || nextRow >= BOARD.rows || nextCol < 0 || nextCol >= BOARD.cols) continue;
+      result.push(toIndex(nextRow, nextCol));
+    }
+  }
+  return result;
+});
+
 export interface MineSweeperGameState {
   gameStatus: MineSweeperStatus;
   mines_initial: MineItem[];
@@ -17,18 +52,18 @@ export interface MineSweeperGameState {
 const createInitialState: () => MineSweeperGameState = () => {
   let id = 0;
   const mines_initial: MineItem[] = [];
-  for (let i = 0; i < 480; i++) {
+  for (let i = 0; i < CELL_COUNT; i++) {
     mines_initial[i] = {
-      is_mine: id < 99 ? 1 : 0,
+      is_mine: id < BOARD.mines ? 1 : 0,
       index: id,
       id: id++,
       status: MineItemStatus.close,
       around_mine_count: 0,
-      around_count: 8,
+      around_count: NEIGHBORS[i].length,
     };
   }
   const mines_actual: MineItem[] = [...mines_initial];
-  const mines_matrix: MineItem[][] = chunk(mines_actual, 30);
+  const mines_matrix: MineItem[][] = chunk(mines_actual, BOARD.cols);
 
   return {
     gameStatus: MineSweeperStatus.init,
@@ -41,167 +76,30 @@ const createInitialState: () => MineSweeperGameState = () => {
 };
 
 interface AroundItem {
-  x: -1 | 0 | 1;
-  y: -1 | 0 | 1;
+  index: number;
   item: MineItem;
 }
 
-const getAroundItemsFromMatrix = (mines: MineItem[][], x: number, y: number, withSelf = false): AroundItem[] => {
-  /**
-   * Given the index we know the row and column
-   * x = Math.floor(i /30)
-   * y = i % 30
-   * The 8 neighbors are:
-   * (x - 1, y - 1)
-   * (x - 1, y)
-   * (x - 1, y + 1)
-   * (x, y - 1)
-   * (x, y + 1)
-   * (x + 1, y - 1)
-   * (x + 1, y)
-   * (x + 1, y + 1)
-   *
-   * Corner cells have 3 neighbors;
-   * Other edge (non-corner) cells have 5
-   */
-  let results: AroundItem[] = [];
-  if ((x === 0 && y === 0) || (x === 0 && y === 29) || (x === 15 && y === 0) || (x === 15 && y === 29)) {
-    if (x === 0 && y === 0) {
-      results = [
-        { x: 0, y: 1, item: mines[x][y + 1] },
-        { x: 1, y: 0, item: mines[x + 1][y] },
-        { x: 1, y: 1, item: mines[x + 1][y + 1] },
-      ];
-    } else if (x === 0 && y === 29) {
-      results = [
-        { x: 0, y: -1, item: mines[x][y - 1] },
-        { x: 1, y: -1, item: mines[x + 1][y - 1] },
-        { x: 1, y: 0, item: mines[x + 1][y] },
-      ];
-    } else if (x === 15 && y === 0) {
-      results = [
-        { x: -1, y: 0, item: mines[x - 1][y] },
-        { x: -1, y: 1, item: mines[x - 1][y + 1] },
-        { x: 0, y: 1, item: mines[x][y + 1] },
-      ];
-    } else {
-      results = [
-        { x: -1, y: -1, item: mines[x - 1][y - 1] },
-        { x: -1, y: 0, item: mines[x - 1][y] },
-        { x: 0, y: -1, item: mines[x][y - 1] },
-      ];
-    }
-  } else if (x === 0 || x === 15 || y === 0 || y === 29) {
-    if (x === 0) {
-      results = [
-        { x: 0, y: -1, item: mines[x][y - 1] },
-        { x: 0, y: 1, item: mines[x][y + 1] },
-        { x: 1, y: -1, item: mines[x + 1][y - 1] },
-        { x: 1, y: 0, item: mines[x + 1][y] },
-        { x: 1, y: 1, item: mines[x + 1][y + 1] },
-      ];
-    } else if (x === 15) {
-      results = [
-        { x: -1, y: -1, item: mines[x - 1][y - 1] },
-        { x: -1, y: 0, item: mines[x - 1][y] },
-        { x: -1, y: 1, item: mines[x - 1][y + 1] },
-        { x: 0, y: -1, item: mines[x][y - 1] },
-        { x: 0, y: 1, item: mines[x][y + 1] },
-      ];
-    } else if (y === 0) {
-      results = [
-        { x: -1, y: 0, item: mines[x - 1][y] },
-        { x: -1, y: 1, item: mines[x - 1][y + 1] },
-        { x: 0, y: 1, item: mines[x][y + 1] },
-        { x: 1, y: 0, item: mines[x + 1][y] },
-        { x: 1, y: 1, item: mines[x + 1][y + 1] },
-      ];
-    } else {
-      results = [
-        { x: -1, y: -1, item: mines[x - 1][y - 1] },
-        { x: -1, y: 0, item: mines[x - 1][y] },
-        { x: 0, y: -1, item: mines[x][y - 1] },
-        { x: 1, y: -1, item: mines[x + 1][y - 1] },
-        { x: 1, y: 0, item: mines[x + 1][y] },
-      ];
-    }
-  } else {
-    // Walk the 8 neighbors
-    results = [
-      { x: -1, y: -1, item: mines[x - 1][y - 1] },
-      { x: -1, y: 0, item: mines[x - 1][y] },
-      { x: -1, y: 1, item: mines[x - 1][y + 1] },
-      { x: 0, y: -1, item: mines[x][y - 1] },
-      { x: 0, y: 1, item: mines[x][y + 1] },
-      { x: 1, y: -1, item: mines[x + 1][y - 1] },
-      { x: 1, y: 0, item: mines[x + 1][y] },
-      { x: 1, y: 1, item: mines[x + 1][y + 1] },
-    ];
-  }
+/**
+ * Neighbors of a cell in row-major order, without the cell itself.
+ */
+const getAroundItems = (mineArr: MineItem[], index: number): AroundItem[] =>
+  NEIGHBORS[index].map((neighborIndex) => ({ index: neighborIndex, item: mineArr[neighborIndex] }));
 
-  if (withSelf) {
-    results.push({ x: 0, y: 0, item: mines[x][y] });
-  }
-
-  return results;
-};
-
-const getAroundItemsFromArray = (
-  mineArr: MineItem[],
-  index: number,
-  withSelf = false
-): Array<AroundItem & { index: number }> => {
-  const mines = chunk(mineArr, 30);
-  const x = Math.floor(index / 30);
-  const y = index % 30;
-  const result = getAroundItemsFromMatrix(mines, x, y, withSelf);
-  return result.map((item) => {
-    return {
-      ...item,
-      index: (x + item.x) * 30 + (y + item.y),
-    };
-  });
-};
-// Whether two indexes are adjacent
-const judgeIsAround = (currentIndex: number, anotherIndex: number): boolean => {
-  const x1 = Math.floor(currentIndex / 30);
-  const y1 = currentIndex % 30;
-  const x2 = Math.floor(anotherIndex / 30);
-  const y2 = anotherIndex % 30;
-  if (Math.abs(x1 - x2) > 1) return false;
-  if (Math.abs(y1 - y2) > 1) return false;
-
-  return true;
-};
+// Whether two indexes are the same or adjacent
+const judgeIsAround = (currentIndex: number, anotherIndex: number): boolean =>
+  currentIndex === anotherIndex || NEIGHBORS[currentIndex].includes(anotherIndex);
 
 // Open surrounding area
 const openAroundItems = (mineArr: MineItem[], index: number) => {
   if (mineArr[index].around_mine_count === 0) {
-    const aroundItems = getAroundItemsFromArray(mineArr, index);
-    aroundItems.forEach((item) => {
+    getAroundItems(mineArr, index).forEach((item) => {
       if (item.item.status === MineItemStatus.close && item.item.is_mine === 0) {
         item.item.status = MineItemStatus.open;
-        const x = Math.floor(index / 30);
-        const y = index % 30;
-        const itemIndex = (x + item.x) * 30 + (y + item.y);
-        openAroundItems(mineArr, itemIndex);
+        openAroundItems(mineArr, item.index);
       }
     });
   }
-
-  // const currentItem = mineArr[index];
-  // const currentIs0 = currentItem.around_mine_count === 0;
-  // const aroundItems = getAroundItemsFromArray(mineArr, index);
-  // aroundItems.forEach((item) => {
-  //   // if (currentIs0 || item.item.around_mine_count ===0) {}
-  //   if ((currentIs0 || item.item.around_mine_count === 0) && item.item.status === MineItemStatus.close && item.item.is_mine === 0) {
-  //     item.item.status = MineItemStatus.open;
-  //     let x = Math.floor(index / 30);
-  //     let y = index % 30;
-  //     const itemIndex = (x + item.x) * 30 + (y + item.y);
-  //     openAroundItems(mineArr, itemIndex);
-  //   }
-  // });
 };
 
 const slice = createSlice({
@@ -223,33 +121,17 @@ const slice = createSlice({
 
       // If the first click lands on a mine, swap it away.
       // For better UX the first click and its neighbors must be safe.
-
-      const aroundItemsWithSelf = getAroundItemsFromArray(state.mines_actual, clickIndex, true);
-
-      const aroundItemsIsMine = aroundItemsWithSelf.filter((item) => item.item.is_mine);
+      // The clicked cell itself is included, since it may be a mine.
+      const safeIndexes = [...NEIGHBORS[clickIndex], clickIndex];
+      const safeMineIndexes = safeIndexes.filter((index) => state.mines_actual[index].is_mine === 1);
 
       let switchIndex = Math.floor(len / 3);
-      // console.log("mines around:");
-      // aroundItemsIsMine.forEach((item) => {
-      //   console.log(item);
-      // });
-      // console.log('----------');
-      aroundItemsIsMine.forEach((item) => {
-        // console.log(item);
-
+      safeMineIndexes.forEach((mineIndex) => {
         for (; switchIndex < len; switchIndex += 3) {
-          // console.log(
-          //   switchIndex,
-          //   Math.floor(switchIndex / 30),
-          //   switchIndex % 30,
-          //   state.mines_actual[switchIndex].is_mine,
-          //   judgeIsAround(clickIndex, switchIndex)
-          // );
           if (state.mines_actual[switchIndex].is_mine === 0 && !judgeIsAround(clickIndex, switchIndex)) {
             // Swap with the first non-mine position outside the clicked area
-            // console.log("swap", item.index, switchIndex);
-            [state.mines_actual[switchIndex], state.mines_actual[item.index]] = [
-              state.mines_actual[item.index],
+            [state.mines_actual[switchIndex], state.mines_actual[mineIndex]] = [
+              state.mines_actual[mineIndex],
               state.mines_actual[switchIndex],
             ];
             break;
@@ -258,21 +140,15 @@ const slice = createSlice({
       });
 
       // Rebuild the matrix
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
 
-      // Iterate all cells
+      // Recompute the surrounding mine count for every cell
       for (let i = 0; i < len; i++) {
-        // Assign index
         const item = state.mines_actual[i];
         item.index = i;
-
-        // Compute the surrounding mine count for each cell
-        const x = Math.floor(i / 30);
-        const y = i % 30;
-
-        const aroundItems = getAroundItemsFromMatrix(state.mines_matrix, x, y);
-        item.around_count = aroundItems.length;
-        item.around_mine_count = aroundItems.filter((item) => item.item.is_mine).length;
+        const neighbors = NEIGHBORS[i];
+        item.around_count = neighbors.length;
+        item.around_mine_count = neighbors.filter((neighbor) => state.mines_actual[neighbor].is_mine === 1).length;
       }
       state.gameStatus = MineSweeperStatus.doing;
       state.start_time = new Date();
@@ -295,7 +171,7 @@ const slice = createSlice({
       openAroundItems(state.mines_actual, clickIndex);
 
       state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
 
       // After each click check whether every non-mine cell is open
       const allOpen = state.mines_actual.every((item) => {
@@ -329,7 +205,7 @@ const slice = createSlice({
       }
 
       state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
 
       // After each click check whether every non-mine cell is open
       const allOpen = state.mines_actual.every((item) => {
@@ -352,7 +228,7 @@ const slice = createSlice({
       }
 
       state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
     },
     clickRight: (state: MineSweeperGameState, action: PayloadAction<{ clickIndex: number }>) => {
       // Toggle flag on/off
@@ -370,7 +246,7 @@ const slice = createSlice({
       }
 
       state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
     },
     clickMiddle: (state: MineSweeperGameState, action: PayloadAction<{ clickIndex: number }>) => {
       // Check whether surrounding flag count matches the cell number
@@ -380,7 +256,7 @@ const slice = createSlice({
       if (clickItem.status !== MineItemStatus.open) return;
       if (clickItem.around_mine_count === 0) return;
 
-      const aroundItems = getAroundItemsFromArray(state.mines_actual, clickIndex);
+      const aroundItems = getAroundItems(state.mines_actual, clickIndex);
       const flagCount = aroundItems.filter((item) => item.item.status === MineItemStatus.flag).length;
       if (flagCount !== clickItem.around_mine_count) {
         // TODO flash the cell to give the user a hint
@@ -433,7 +309,7 @@ const slice = createSlice({
 
       setTimeout(() => {
         // Opening move
-        store.dispatch(handleMouseEvent({ clickIndex: 30 * 7 + 15, button: ClickButtonType.left }));
+        store.dispatch(handleMouseEvent({ clickIndex: toIndex(7, 15), button: ClickButtonType.left }));
 
         setTimeout(() => {
           /**
@@ -456,7 +332,7 @@ const slice = createSlice({
       let isProcessing = false;
       let isPreProcessing = false; // Preprocessing is the first inference step; no cell is opened or flagged yet
 
-      for (let clickIndex = 0; clickIndex < 30 * 16; clickIndex++) {
+      for (let clickIndex = 0; clickIndex < CELL_COUNT; clickIndex++) {
         const clickItem = state.mines_actual[clickIndex];
         if (clickItem.resolved || clickItem.status !== MineItemStatus.open || clickItem.around_mine_count === 0) {
           // We infer from revealed numbers
@@ -464,7 +340,7 @@ const slice = createSlice({
           continue;
         }
         const aroundCount = clickItem.around_count;
-        const aroundItems = getAroundItemsFromArray(state.mines_actual, clickIndex);
+        const aroundItems = getAroundItems(state.mines_actual, clickIndex);
         if (aroundCount != aroundItems.length) {
           return;
         }
@@ -610,7 +486,7 @@ const slice = createSlice({
       }
 
       state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, 30);
+      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
 
       return state;
     },
