@@ -3,7 +3,7 @@ import { useStore } from '../../state/storeHooks';
 import { MineItem, MineItemStatus, MineSweeperStatus } from '../../types/mine-sweeper';
 import { handleMouseEvent } from './MineSweeper.slice';
 
-const colors = {
+const colors: Record<string, string> = {
   1: 'RGBA(66, 80, 190, 1.00)',
   2: 'RGBA(30, 105, 3, 1.00)',
   3: 'RGBA(173, 10, 10, 1.00)',

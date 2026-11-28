@@ -3,7 +3,7 @@ const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const variable = require('./webpack-utils/variable');
 const resolveConfig = require('./webpack-utils/resolve');
 const plugins = require('./webpack-utils/plugins');
-const { SRC_PATH, DIST_PATH, IS_DEV, IS_PRO, getCDNPath } = variable;
+const { SRC_PATH, DIST_PATH, IS_DEV, IS_PRO } = variable;
 // Source maps are resource heavy and can cause out of memory issue for large source files.
 const shouldUseSourceMap = process.env.GENERATE_SOURCEMAP !== 'false';
 const lessModuleRegex = /\.module\.less$/;
@@ -19,7 +19,7 @@ const config = {
     filename: IS_DEV
       ? 'js/[name].bundle.js'
       : 'js/[name].[contenthash:8].bundle.js',
-    publicPath: getCDNPath(),
+    publicPath: '/',
     globalObject: 'this',
     chunkFilename: IS_DEV
       ? 'js/[name].chunk.js'
@@ -85,12 +85,6 @@ const config = {
             },
           },
           'less-loader',
-          {
-            loader: 'style-resources-loader',
-            options: {
-              patterns: path.resolve(SRC_PATH, 'assets', 'css', 'core.scss'),
-            },
-          },
         ],
       },
       {

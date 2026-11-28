@@ -164,7 +164,7 @@ const slice = createSlice({
       }
       if (clickItem.is_mine === 1) {
         clickItem.isTippingPoint = true;
-        slice.caseReducers.gameFail(state, action);
+        slice.caseReducers.gameFail(state);
       }
       // Left click
       clickItem.status = MineItemStatus.open;
@@ -195,7 +195,7 @@ const slice = createSlice({
 
         if (clickItem.is_mine === 1) {
           clickItem.isTippingPoint = true;
-          store.dispatch(gameFail({ clickIndex }));
+          store.dispatch(gameFail());
           return;
         }
 

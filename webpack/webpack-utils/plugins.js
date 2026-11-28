@@ -2,13 +2,11 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 const MiniCssExtractPlugin = require('mini-css-extract-plugin');
 const CnameWebpackPlugin = require('cname-webpack-plugin');
 const { CleanWebpackPlugin } = require('clean-webpack-plugin')
-// const CopyPlugin = require("copy-webpack-plugin");
 const variable = require('./variable');
-const DotenvPlugin = require('dotenv-webpack');
 const webpack = require('webpack');
 const path = require('path');
 
-const { PUBLIC_PATH, DIST_PATH, ENV_CONFIG_PATH, IS_DEV, SRC_PATH } = variable;
+const { PUBLIC_PATH, IS_DEV } = variable;
 
 function getHTMLPlugins() {
   const indexHtmlPlugin = new HtmlWebpackPlugin({
@@ -58,10 +56,6 @@ function getPlugins() {
     ignoreOrder: true,
   });
 
-  const dotenvPlugin = new DotenvPlugin({
-    path: ENV_CONFIG_PATH,
-  });
-
   // const copyPlugin=new CopyPlugin({
   //     patterns: [
   //       { from: path.resolve(SRC_PATH,"assets"), to: path.resolve(DIST_PATH,"assets") },
@@ -72,7 +66,6 @@ function getPlugins() {
     cleanPlugin,
     // copyPlugin,
     ...getHTMLPlugins(),
-    dotenvPlugin,
     miniCssPlugin,
     new webpack.ProvidePlugin({
       React: "react"
