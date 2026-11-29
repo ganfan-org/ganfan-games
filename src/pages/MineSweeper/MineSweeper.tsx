@@ -11,6 +11,7 @@ import {
   cancelAutoSweep,
   setAutoGuess,
   setAutoSweepDelay,
+  setSimulateMouse,
   AUTO_SWEEP_DELAY_OPTIONS,
   BOARD,
 } from './MineSweeper.slice';
@@ -19,11 +20,21 @@ import './mine-sweeper.less';
 import { Button, Select, Switch, message } from 'antd';
 import { AppShell } from '../../components/AppShell/AppShell';
 
+// Matches the cell size defined in mine-sweeper.less
+const CELL_SIZE = 30;
+
 export function MineSweeperGame() {
-  const { gameStatus, start_time, mines_actual, autoGuess, autoSweepDelay, autoSweepStuck } = useStoreWithInitializer(
-    ({ mineSweeper }) => mineSweeper,
-    dispatchOnCall(initGame())
-  );
+  const {
+    gameStatus,
+    start_time,
+    mines_actual,
+    autoGuess,
+    autoSweepDelay,
+    simulateMouse,
+    autoSweepStuck,
+    autoCursor,
+    autoCursorTravel,
+  } = useStoreWithInitializer(({ mineSweeper }) => mineSweeper, dispatchOnCall(initGame()));
 
   // Derived view of the board; recomputed only when a cell actually changes.
   const mines_matrix = useMemo(() => chunk(mines_actual, BOARD.cols), [mines_actual]);
@@ -98,6 +109,26 @@ export function MineSweeperGame() {
                     </div>
                   );
                 })}
+                {simulateMouse && autoCursor !== null && gameStatus === MineSweeperStatus.doing ? (
+                  <div
+                    className='mine-sweeper-cursor'
+                    style={{
+                      left: (autoCursor % BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
+                      top: Math.floor(autoCursor / BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
+                      transitionDuration: `${autoCursorTravel}ms`,
+                    }}
+                  >
+                    <svg width='18' height='24' viewBox='0 0 18 24' aria-hidden='true'>
+                      <path
+                        d='M2 2 L2 18 L6.5 14 L9.5 21 L12.5 19.5 L9.5 13 L15 13 Z'
+                        fill='#ffffff'
+                        stroke='#2d3b36'
+                        strokeWidth='1.5'
+                        strokeLinejoin='round'
+                      />
+                    </svg>
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>
@@ -133,6 +164,14 @@ export function MineSweeperGame() {
           </section>
           <section className='mine-sweeper-panel'>
             <h2 className='mine-sweeper-panel-title'>Settings</h2>
+            <div className='mine-sweeper-setting'>
+              <span>Simulate mouse</span>
+              <Switch
+                size='small'
+                checked={simulateMouse}
+                onChange={(checked: boolean) => store.dispatch(setSimulateMouse(checked))}
+              />
+            </div>
             <div className='mine-sweeper-setting'>
               <span>Auto-sweep delay</span>
               <Select

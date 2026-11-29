@@ -17,11 +17,12 @@ export type State = ReturnType<typeof store.getState>;
 let savedMineSweeperSettings = JSON.stringify({
   autoGuess: store.getState().mineSweeper.autoGuess,
   autoSweepDelay: store.getState().mineSweeper.autoSweepDelay,
+  simulateMouse: store.getState().mineSweeper.simulateMouse,
 });
 
 store.subscribe(() => {
-  const { autoGuess, autoSweepDelay } = store.getState().mineSweeper;
-  const serialized = JSON.stringify({ autoGuess, autoSweepDelay });
+  const { autoGuess, autoSweepDelay, simulateMouse } = store.getState().mineSweeper;
+  const serialized = JSON.stringify({ autoGuess, autoSweepDelay, simulateMouse });
   if (serialized === savedMineSweeperSettings) return;
   savedMineSweeperSettings = serialized;
   try {

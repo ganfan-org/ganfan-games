@@ -58,7 +58,18 @@
   }
 
   .mine-sweeper-body {
+    position: relative;
     width: 900px;
+
+    .mine-sweeper-cursor {
+      position: absolute;
+      z-index: 5;
+      transform: translate(-2px, -2px);
+      pointer-events: none;
+      transition-property: left, top;
+      transition-timing-function: ease;
+      filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.3));
+    }
 
     .mine-item {
       width: 30px;

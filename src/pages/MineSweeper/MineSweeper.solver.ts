@@ -36,7 +36,8 @@ export const NEIGHBORS: ReadonlyArray<ReadonlyArray<number>> = Array.from({ leng
 });
 
 export type SweepMove = {
-  type: 'open' | 'flag';
+  // 'chord' double-clicks a satisfied number, opening all its remaining neighbors at once
+  type: 'open' | 'flag' | 'chord';
   indexes: number[];
   // The revealed cell this move was deduced from, used to keep the sweep local
   from?: number;
@@ -587,12 +588,14 @@ export function findNextMove(
   let bestMove: SweepMove | null = null;
   let bestDistance = Infinity;
 
-  // Basic rule: all cells safe, or all cells mines
+  // Basic rule: all cells safe, or all cells mines.
+  // When the flags already match the number, a human double-clicks that number
+  // instead of opening its neighbours one by one.
   for (let i = 0; i < constraints.length; i++) {
     const constraint = constraints[i];
     let candidate: SweepMove | null = null;
     if (constraint.mines === 0) {
-      candidate = { type: 'open', indexes: constraint.cells, from: constraint.origin };
+      candidate = { type: 'chord', indexes: [constraint.origin], from: constraint.origin };
     } else if (constraint.mines === constraint.cells.length) {
       candidate = { type: 'flag', indexes: constraint.cells, from: constraint.origin };
     }
@@ -604,7 +607,6 @@ export function findNextMove(
       bestMove = candidate;
     }
   }
-  if (bestMove !== null) return bestMove;
 
   // Subset rule: A ⊆ B implies B \ A contains (minesB - minesA) mines
   for (let a = 0; a < constraints.length; a++) {
@@ -624,7 +626,6 @@ export function findNextMove(
       }
     }
   }
-  if (bestMove !== null) return bestMove;
 
   // Global rule: remaining mines versus remaining covered cells
   const closed: number[] = [];
@@ -634,11 +635,22 @@ export function findNextMove(
     else if (items[i].status === MineItemStatus.flag) flags += 1;
   }
 
-  if (closed.length === 0) return null;
+  if (closed.length === 0) return bestMove;
 
   const remainingMines = totalMines - flags;
-  if (remainingMines === 0) return { type: 'open', indexes: closed };
-  if (remainingMines === closed.length) return { type: 'flag', indexes: closed };
+  if (remainingMines === 0 || remainingMines === closed.length) {
+    // Start from the part of the board being worked on
+    const ordered = closed.slice().sort((a, b) => distanceTo([a], focus) - distanceTo([b], focus));
+    const candidate: SweepMove = { type: remainingMines === 0 ? 'open' : 'flag', indexes: ordered };
+    const distance = distanceTo(ordered, focus);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestMove = candidate;
+    }
+  }
+
+  // Cheap layers compete on distance; the expensive enumeration only runs when none applied.
+  if (bestMove !== null) return bestMove;
 
   // Exact enumeration of the frontier, combined with the global mine count:
   // catches deductions the subset rule misses, including cases that only work

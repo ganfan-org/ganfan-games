@@ -15,11 +15,14 @@ export const MINE_SWEEPER_SETTINGS_KEY = 'ganfan-games:minesweeper:settings';
 export interface MineSweeperSettings {
   autoGuess: boolean;
   autoSweepDelay: number;
+  // Animate a cursor and apply one click per step instead of batches
+  simulateMouse: boolean;
 }
 
 const DEFAULT_SETTINGS: MineSweeperSettings = {
   autoGuess: false,
   autoSweepDelay: DEFAULT_AUTO_SWEEP_DELAY,
+  simulateMouse: true,
 };
 
 const readStoredSettings = (): MineSweeperSettings => {
@@ -34,6 +37,7 @@ const readStoredSettings = (): MineSweeperSettings => {
         typeof autoSweepDelay === 'number' && (AUTO_SWEEP_DELAY_OPTIONS as readonly number[]).includes(autoSweepDelay)
           ? autoSweepDelay
           : DEFAULT_SETTINGS.autoSweepDelay,
+      simulateMouse: typeof parsed.simulateMouse === 'boolean' ? parsed.simulateMouse : DEFAULT_SETTINGS.simulateMouse,
     };
   } catch {
     // Storage may be unavailable or contain stale data
@@ -55,8 +59,13 @@ export interface MineSweeperGameState {
   autoGuess: boolean;
   // Delay between two auto-sweep steps, in milliseconds.
   autoSweepDelay: number;
+  // Animate a cursor and apply exactly one click per step
+  simulateMouse: boolean;
   // Cell the sweep is currently working around; keeps moves spatially local
   autoSweepFocus: number | null;
+  // Simulated mouse cursor position and travel time, for human-like playback
+  autoCursor: number | null;
+  autoCursorTravel: number;
   // True when auto-sweep stopped because nothing could be deduced.
   autoSweepStuck: boolean;
 }
@@ -83,7 +92,10 @@ const createInitialState: () => MineSweeperGameState = () => {
     autoSweepProgress: 0,
     autoGuess: storedSettings.autoGuess,
     autoSweepDelay: storedSettings.autoSweepDelay,
+    simulateMouse: storedSettings.simulateMouse,
     autoSweepFocus: null,
+    autoCursor: null,
+    autoCursorTravel: 0,
     autoSweepStuck: false,
   };
 };
@@ -120,14 +132,22 @@ const slice = createSlice({
       // Keep the user's settings across restarts
       next.autoGuess = state.autoGuess;
       next.autoSweepDelay = state.autoSweepDelay;
+      next.simulateMouse = state.simulateMouse;
       return next;
     },
     setAutoGuess: (state: MineSweeperGameState, action: PayloadAction<boolean>) => {
       state.autoGuess = action.payload;
       if (action.payload) state.autoSweepStuck = false;
     },
+    setSimulateMouse: (state: MineSweeperGameState, action: PayloadAction<boolean>) => {
+      state.simulateMouse = action.payload;
+    },
     setAutoSweepDelay: (state: MineSweeperGameState, action: PayloadAction<number>) => {
       state.autoSweepDelay = action.payload;
+    },
+    showAutoCursor: (state: MineSweeperGameState, action: PayloadAction<{ index: number; travel: number }>) => {
+      state.autoCursor = action.payload.index;
+      state.autoCursorTravel = action.payload.travel;
     },
     gameSuccess: (state: MineSweeperGameState) => {
       state.gameStatus = MineSweeperStatus.success;
@@ -340,15 +360,24 @@ const slice = createSlice({
       // Continue from the clue that produced this move, so the sweep stays local.
       state.autoSweepFocus = move.from !== undefined ? move.from : move.indexes[0];
 
-      if (move.type === 'flag') {
+      // With mouse simulation on, never apply a batch: one click per step.
+      const clickIndexes = state.simulateMouse ? [move.indexes[0]] : move.indexes;
+
+      if (move.type === 'chord') {
+        // Double-click a number whose flags are complete: opens the rest at once
+        slice.caseReducers.clickMiddle(state, {
+          type: 'mineSweeper/clickMiddle',
+          payload: { clickIndex: move.indexes[0] },
+        });
+      } else if (move.type === 'flag') {
         slice.caseReducers.flagMulti(state, {
           type: 'mineSweeper/flagMulti',
-          payload: { clickIndexes: move.indexes },
+          payload: { clickIndexes },
         });
       } else {
         slice.caseReducers.openMulti(state, {
           type: 'mineSweeper/openMulti',
-          payload: { clickIndexes: move.indexes },
+          payload: { clickIndexes },
         });
       }
 
@@ -372,6 +401,22 @@ const clearAutoSweepTimer = () => {
   }
 };
 
+/**
+ * Time the simulated cursor needs to move from one cell to another, in milliseconds.
+ */
+const cursorTravelTime = (from: number | null, to: number): number => {
+  if (from === null) return 0;
+  const distance = Math.max(
+    Math.abs(Math.floor(from / BOARD.cols) - Math.floor(to / BOARD.cols)),
+    Math.abs((from % BOARD.cols) - (to % BOARD.cols))
+  );
+  return Math.min(200, 40 + distance * 12);
+};
+
+/**
+ * One sweep step: preview the move, let the fake cursor travel there, then apply it.
+ * Without mouse simulation the step is applied immediately.
+ */
 const scheduleAutoSweep = (generation: number) => {
   autoSweepTimer = setTimeout(() => {
     autoSweepTimer = null;
@@ -380,14 +425,39 @@ const scheduleAutoSweep = (generation: number) => {
     const before = store.getState().mineSweeper;
     if (before.gameStatus !== MineSweeperStatus.doing) return;
 
-    store.dispatch(autoSweepStep());
+    const move = findNextMove(before.mines_actual, BOARD.mines, before.autoGuess, before.autoSweepFocus);
+    if (move === null) {
+      // Let the reducer record the stuck state, then stop
+      store.dispatch(autoSweepStep());
+      return;
+    }
 
-    const after = store.getState().mineSweeper;
-    if (after.gameStatus !== MineSweeperStatus.doing) return;
-    // No progress means the solver is stuck; stop the loop.
-    if (after.autoSweepProgress === before.autoSweepProgress) return;
+    const applyStep = () => {
+      autoSweepTimer = null;
+      if (generation !== autoSweepGeneration) return;
 
-    scheduleAutoSweep(generation);
+      const current = store.getState().mineSweeper;
+      if (current.gameStatus !== MineSweeperStatus.doing) return;
+
+      store.dispatch(autoSweepStep());
+
+      const after = store.getState().mineSweeper;
+      if (after.gameStatus !== MineSweeperStatus.doing) return;
+      // No progress means the solver is stuck; stop the loop.
+      if (after.autoSweepProgress === current.autoSweepProgress) return;
+
+      scheduleAutoSweep(generation);
+    };
+
+    if (!before.simulateMouse) {
+      applyStep();
+      return;
+    }
+
+    const target = move.indexes[0];
+    const travel = cursorTravelTime(before.autoCursor, target);
+    store.dispatch(showAutoCursor({ index: target, travel }));
+    autoSweepTimer = setTimeout(applyStep, travel);
   }, store.getState().mineSweeper.autoSweepDelay);
 };
 
@@ -402,22 +472,32 @@ export const resetGame = (): AppThunk => (dispatch) => {
 };
 
 /**
- * Auto sweep: reset the game, click the center cell, then start sweeping
+ * Pause after resetting, so the fresh board is visible before the opening click.
+ */
+const OPENING_DELAY = 400;
+
+/**
+ * Auto sweep: show a fresh board first, then click the center cell and start sweeping
  */
 export const autoSweepMine = (): AppThunk => (dispatch) => {
   dispatch(cancelAutoSweep());
   const generation = autoSweepGeneration;
 
   dispatch(initGame());
-  // Opening move
-  dispatch(
-    handleMouseEvent({
-      clickIndex: toIndex(Math.floor(BOARD.rows / 2), Math.floor(BOARD.cols / 2)),
-      button: ClickButtonType.left,
-    })
-  );
+  const clickIndex = toIndex(Math.floor(BOARD.rows / 2), Math.floor(BOARD.cols / 2));
+  // Park the simulated cursor on the opening cell while the fresh board is shown
+  dispatch(showAutoCursor({ index: clickIndex, travel: 0 }));
 
-  scheduleAutoSweep(generation);
+  autoSweepTimer = setTimeout(() => {
+    autoSweepTimer = null;
+    if (generation !== autoSweepGeneration) return;
+    // The user started the game manually in the meantime
+    if (store.getState().mineSweeper.gameStatus !== MineSweeperStatus.init) return;
+
+    // Opening move
+    dispatch(handleMouseEvent({ clickIndex, button: ClickButtonType.left }));
+    scheduleAutoSweep(generation);
+  }, OPENING_DELAY);
 };
 
 /**
@@ -429,6 +509,14 @@ export const resumeAutoSweep = (): AppThunk => (dispatch) => {
   scheduleAutoSweep(generation);
 };
 
-export const { initGame, handleMouseEvent, autoSweepStep, setAutoGuess, setAutoSweepDelay } = slice.actions;
+export const {
+  initGame,
+  handleMouseEvent,
+  autoSweepStep,
+  setAutoGuess,
+  setAutoSweepDelay,
+  setSimulateMouse,
+  showAutoCursor,
+} = slice.actions;
 
 export default slice.reducer;
