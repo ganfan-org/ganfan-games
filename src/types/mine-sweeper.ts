@@ -37,9 +37,4 @@ export interface MineItem {
   status: MineItemStatus;
   // Surrounding mine count
   around_mine_count: number;
-  // Total neighbors
-  around_count: number;
-
-  // Processed: all surrounding non-mine cells are open
-  resolved?: boolean;
 }

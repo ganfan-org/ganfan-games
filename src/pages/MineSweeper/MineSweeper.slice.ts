@@ -1,52 +1,62 @@
-import { createSlice, PayloadAction } from '@reduxjs/toolkit';
+import { createSlice, PayloadAction, ThunkAction, AnyAction } from '@reduxjs/toolkit';
 import { MineItem, MineSweeperStatus, MineItemStatus, ClickButtonType } from '../../types/mine-sweeper';
-import { chunk, shuffle, findIndex, difference, isEqual } from 'lodash';
+import { shuffle } from 'lodash';
 import { store } from '../../state/store';
+import { BOARD, CELL_COUNT, NEIGHBORS, findNextMove, toIndex } from './MineSweeper.solver';
 
-const timeout = 50;
+export { BOARD };
 
-/**
- * Board configuration: 99 mines on a 16-row × 30-column grid.
- */
-export const BOARD = {
-  rows: 16,
-  cols: 30,
-  mines: 99,
-} as const;
+// Selectable auto-sweep step delays, in milliseconds.
+export const AUTO_SWEEP_DELAY_OPTIONS = [50, 100, 150, 200] as const;
+export const DEFAULT_AUTO_SWEEP_DELAY = 100;
 
-const CELL_COUNT = BOARD.rows * BOARD.cols;
+export const MINE_SWEEPER_SETTINGS_KEY = 'ganfan-games:minesweeper:settings';
 
-const toRow = (index: number) => Math.floor(index / BOARD.cols);
-const toCol = (index: number) => index % BOARD.cols;
-const toIndex = (row: number, col: number) => row * BOARD.cols + col;
+export interface MineSweeperSettings {
+  autoGuess: boolean;
+  autoSweepDelay: number;
+}
 
-/**
- * Neighbor index table, computed once at module load.
- * Corner cells have 3 neighbors, edge cells 5, inner cells 8.
- */
-const NEIGHBORS: ReadonlyArray<ReadonlyArray<number>> = Array.from({ length: CELL_COUNT }, (_, index) => {
-  const row = toRow(index);
-  const col = toCol(index);
-  const result: number[] = [];
-  for (let dRow = -1; dRow <= 1; dRow++) {
-    for (let dCol = -1; dCol <= 1; dCol++) {
-      if (dRow === 0 && dCol === 0) continue;
-      const nextRow = row + dRow;
-      const nextCol = col + dCol;
-      if (nextRow < 0 || nextRow >= BOARD.rows || nextCol < 0 || nextCol >= BOARD.cols) continue;
-      result.push(toIndex(nextRow, nextCol));
-    }
+const DEFAULT_SETTINGS: MineSweeperSettings = {
+  autoGuess: false,
+  autoSweepDelay: DEFAULT_AUTO_SWEEP_DELAY,
+};
+
+const readStoredSettings = (): MineSweeperSettings => {
+  try {
+    const raw = window.localStorage.getItem(MINE_SWEEPER_SETTINGS_KEY);
+    if (raw === null) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<MineSweeperSettings>;
+    const autoSweepDelay = parsed.autoSweepDelay;
+    return {
+      autoGuess: typeof parsed.autoGuess === 'boolean' ? parsed.autoGuess : DEFAULT_SETTINGS.autoGuess,
+      autoSweepDelay:
+        typeof autoSweepDelay === 'number' && (AUTO_SWEEP_DELAY_OPTIONS as readonly number[]).includes(autoSweepDelay)
+          ? autoSweepDelay
+          : DEFAULT_SETTINGS.autoSweepDelay,
+    };
+  } catch {
+    // Storage may be unavailable or contain stale data
+    return DEFAULT_SETTINGS;
   }
-  return result;
-});
+};
+
+// Settings are read once at module load and restored after a page refresh.
+const storedSettings = readStoredSettings();
 
 export interface MineSweeperGameState {
   gameStatus: MineSweeperStatus;
   mines_initial: MineItem[];
   mines_actual: MineItem[];
-  mines_matrix: MineItem[][];
   start_time: Date | null;
-  group_2_1: Map<number, number[][]>;
+  // Incremented whenever an auto-sweep step makes progress; the thunk stops when it stays unchanged.
+  autoSweepProgress: number;
+  // Guess the safest cell when no certain move exists (otherwise stop and hint).
+  autoGuess: boolean;
+  // Delay between two auto-sweep steps, in milliseconds.
+  autoSweepDelay: number;
+  // True when auto-sweep stopped because nothing could be deduced.
+  autoSweepStuck: boolean;
 }
 
 const createInitialState: () => MineSweeperGameState = () => {
@@ -59,19 +69,19 @@ const createInitialState: () => MineSweeperGameState = () => {
       id: id++,
       status: MineItemStatus.close,
       around_mine_count: 0,
-      around_count: NEIGHBORS[i].length,
     };
   }
   const mines_actual: MineItem[] = [...mines_initial];
-  const mines_matrix: MineItem[][] = chunk(mines_actual, BOARD.cols);
 
   return {
     gameStatus: MineSweeperStatus.init,
     mines_initial,
     mines_actual,
-    mines_matrix,
     start_time: null,
-    group_2_1: new Map(),
+    autoSweepProgress: 0,
+    autoGuess: storedSettings.autoGuess,
+    autoSweepDelay: storedSettings.autoSweepDelay,
+    autoSweepStuck: false,
   };
 };
 
@@ -85,10 +95,6 @@ interface AroundItem {
  */
 const getAroundItems = (mineArr: MineItem[], index: number): AroundItem[] =>
   NEIGHBORS[index].map((neighborIndex) => ({ index: neighborIndex, item: mineArr[neighborIndex] }));
-
-// Whether two indexes are the same or adjacent
-const judgeIsAround = (currentIndex: number, anotherIndex: number): boolean =>
-  currentIndex === anotherIndex || NEIGHBORS[currentIndex].includes(anotherIndex);
 
 // Open surrounding area
 const openAroundItems = (mineArr: MineItem[], index: number) => {
@@ -106,7 +112,20 @@ const slice = createSlice({
   name: 'mineSweeper',
   initialState: createInitialState(),
   reducers: {
-    initGame: () => createInitialState(),
+    initGame: (state: MineSweeperGameState) => {
+      const next = createInitialState();
+      // Keep the user's settings across restarts
+      next.autoGuess = state.autoGuess;
+      next.autoSweepDelay = state.autoSweepDelay;
+      return next;
+    },
+    setAutoGuess: (state: MineSweeperGameState, action: PayloadAction<boolean>) => {
+      state.autoGuess = action.payload;
+      if (action.payload) state.autoSweepStuck = false;
+    },
+    setAutoSweepDelay: (state: MineSweeperGameState, action: PayloadAction<number>) => {
+      state.autoSweepDelay = action.payload;
+    },
     gameSuccess: (state: MineSweeperGameState) => {
       state.gameStatus = MineSweeperStatus.success;
     },
@@ -119,39 +138,38 @@ const slice = createSlice({
       const len = state.mines_actual.length;
       state.mines_actual = shuffle(state.mines_actual);
 
-      // If the first click lands on a mine, swap it away.
-      // For better UX the first click and its neighbors must be safe.
-      // The clicked cell itself is included, since it may be a mine.
+      // First click and its neighbors must be safe: swap every mine inside that area
+      // with a non-mine cell outside it, scanning the whole board as a fallback.
       const safeIndexes = [...NEIGHBORS[clickIndex], clickIndex];
-      const safeMineIndexes = safeIndexes.filter((index) => state.mines_actual[index].is_mine === 1);
+      const safeIndexSet = new Set(safeIndexes);
+      safeIndexes.forEach((mineIndex) => {
+        if (state.mines_actual[mineIndex].is_mine === 0) return;
 
-      let switchIndex = Math.floor(len / 3);
-      safeMineIndexes.forEach((mineIndex) => {
-        for (; switchIndex < len; switchIndex += 3) {
-          if (state.mines_actual[switchIndex].is_mine === 0 && !judgeIsAround(clickIndex, switchIndex)) {
-            // Swap with the first non-mine position outside the clicked area
-            [state.mines_actual[switchIndex], state.mines_actual[mineIndex]] = [
-              state.mines_actual[mineIndex],
-              state.mines_actual[switchIndex],
-            ];
+        let swapIndex = -1;
+        for (let i = 0; i < len; i++) {
+          if (!safeIndexSet.has(i) && state.mines_actual[i].is_mine === 0) {
+            swapIndex = i;
             break;
           }
         }
-      });
+        if (swapIndex === -1) return;
 
-      // Rebuild the matrix
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
+        [state.mines_actual[swapIndex], state.mines_actual[mineIndex]] = [
+          state.mines_actual[mineIndex],
+          state.mines_actual[swapIndex],
+        ];
+      });
 
       // Recompute the surrounding mine count for every cell
       for (let i = 0; i < len; i++) {
         const item = state.mines_actual[i];
         item.index = i;
         const neighbors = NEIGHBORS[i];
-        item.around_count = neighbors.length;
         item.around_mine_count = neighbors.filter((neighbor) => state.mines_actual[neighbor].is_mine === 1).length;
       }
       state.gameStatus = MineSweeperStatus.doing;
       state.start_time = new Date();
+      state.autoSweepStuck = false;
 
       slice.caseReducers.clickLeft(state, action);
     },
@@ -165,13 +183,12 @@ const slice = createSlice({
       if (clickItem.is_mine === 1) {
         clickItem.isTippingPoint = true;
         slice.caseReducers.gameFail(state);
+        // Stop here: opening a mine must not reveal its neighbors.
+        return;
       }
       // Left click
       clickItem.status = MineItemStatus.open;
       openAroundItems(state.mines_actual, clickIndex);
-
-      state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
 
       // After each click check whether every non-mine cell is open
       const allOpen = state.mines_actual.every((item) => {
@@ -195,7 +212,7 @@ const slice = createSlice({
 
         if (clickItem.is_mine === 1) {
           clickItem.isTippingPoint = true;
-          store.dispatch(gameFail());
+          slice.caseReducers.gameFail(state);
           return;
         }
 
@@ -204,16 +221,13 @@ const slice = createSlice({
         openAroundItems(state.mines_actual, clickIndex);
       }
 
-      state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
-
       // After each click check whether every non-mine cell is open
       const allOpen = state.mines_actual.every((item) => {
         if (item.is_mine === 0 && item.status === MineItemStatus.open) return true;
         if (item.is_mine === 1 && item.status !== MineItemStatus.open) return true;
       });
       if (allOpen) {
-        store.dispatch(gameSuccess());
+        slice.caseReducers.gameSuccess(state);
       }
     },
     flagMulti: (state: MineSweeperGameState, action: PayloadAction<{ clickIndexes: Array<number> }>) => {
@@ -226,9 +240,6 @@ const slice = createSlice({
         // Place flag
         clickItem.status = MineItemStatus.flag;
       }
-
-      state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
     },
     clickRight: (state: MineSweeperGameState, action: PayloadAction<{ clickIndex: number }>) => {
       // Toggle flag on/off
@@ -244,9 +255,6 @@ const slice = createSlice({
         // Right-click on an open cell behaves like a middle click
         slice.caseReducers.clickMiddle(state, action);
       }
-
-      state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
     },
     clickMiddle: (state: MineSweeperGameState, action: PayloadAction<{ clickIndex: number }>) => {
       // Check whether surrounding flag count matches the cell number
@@ -265,6 +273,8 @@ const slice = createSlice({
       // Open unflagged neighbors
       const aroundItemsClose = aroundItems.filter((item) => item.item.status === MineItemStatus.close);
       for (let i = 0; i < aroundItemsClose.length; i++) {
+        // Stop as soon as the game is decided (a neighbor was a mine, or the board is cleared).
+        if (state.gameStatus !== MineSweeperStatus.doing) break;
         slice.caseReducers.clickLeft(state, {
           type: 'mineSweeper/clickLeft',
           payload: { clickIndex: aroundItemsClose[i].index },
@@ -289,6 +299,10 @@ const slice = createSlice({
         // Other buttons are ignored
         return;
       }
+
+      // A manual action invalidates the previous "stuck" hint
+      state.autoSweepStuck = false;
+
       if (button === ClickButtonType.left) {
         slice.caseReducers.clickLeft(state, action);
       } else if (button === ClickButtonType.middle) {
@@ -301,199 +315,112 @@ const slice = createSlice({
     },
 
     /**
-     * Auto sweep
-     * Reset the game, click the center cell, then start sweeping
+     * Auto sweep, single step (pure reducer)
+     * Asks the solver for the next certain move and applies it, so the reveal keeps
+     * the pace of human play: one click / one flag group per step.
+     * Pacing and scheduling live in the autoSweepMine / resumeAutoSweep thunks.
      */
-    autoSweepMine: (state: MineSweeperGameState) => {
-      state = createInitialState();
-
-      setTimeout(() => {
-        // Opening move
-        store.dispatch(handleMouseEvent({ clickIndex: toIndex(7, 15), button: ClickButtonType.left }));
-
-        setTimeout(() => {
-          /**
-           * Iterate and place flags
-           * Step by step
-           */
-          store.dispatch(autoSweepMineDoing());
-        }, timeout);
-      });
-
-      return state;
-    },
-
-    autoSweepMineDoing: (state: MineSweeperGameState) => {
+    autoSweepStep: (state: MineSweeperGameState) => {
       // Bail out if the game has already ended
       if (state.gameStatus !== MineSweeperStatus.doing) return;
 
-      // Auto-sweep, currently round-by-round
-      // Whether any processing happened this round; one action per round then continue
-      let isProcessing = false;
-      let isPreProcessing = false; // Preprocessing is the first inference step; no cell is opened or flagged yet
-
-      for (let clickIndex = 0; clickIndex < CELL_COUNT; clickIndex++) {
-        const clickItem = state.mines_actual[clickIndex];
-        if (clickItem.resolved || clickItem.status !== MineItemStatus.open || clickItem.around_mine_count === 0) {
-          // We infer from revealed numbers
-          // Only revealed cells are processed; closed or flagged cells are skipped
-          continue;
-        }
-        const aroundCount = clickItem.around_count;
-        const aroundItems = getAroundItems(state.mines_actual, clickIndex);
-        if (aroundCount != aroundItems.length) {
-          return;
-        }
-        let aroundFlagCount = 0;
-        let aroundOpenCount = 0;
-        let aroundCloseCount = 0;
-        const aroundMineCount = clickItem.around_mine_count;
-
-        for (let i = 0; i < aroundItems.length; i++) {
-          const item = aroundItems[i];
-          if (item.item.status === MineItemStatus.flag) {
-            aroundFlagCount++;
-          } else if (item.item.status === MineItemStatus.open) {
-            aroundOpenCount++;
-          } else if (item.item.status === MineItemStatus.close) {
-            aroundCloseCount++;
-          }
-        }
-
-        if (aroundFlagCount === aroundMineCount) {
-          // flag count equals mine count
-          if (aroundOpenCount < aroundCount - aroundMineCount) {
-            // Some cells still closed: opened < total - mines (flagged)
-            // Middle-click to open
-            isProcessing = true;
-            setTimeout(() => {
-              store.dispatch(handleMouseEvent({ clickIndex: clickIndex, button: ClickButtonType.middle }));
-              setTimeout(() => {
-                store.dispatch(autoSweepMineDoing());
-              }, timeout);
-            }, timeout);
-          } else {
-            // Everything open, nothing to do
-            clickItem.resolved = true;
-          }
-        } else if (aroundFlagCount < aroundMineCount) {
-          // flag count < mine count
-          if (aroundOpenCount === aroundCount - aroundMineCount) {
-            // opened == total - mines: remaining closed cells are mines, flag them
-            aroundItems.forEach((item) => {
-              if (item.item.status === MineItemStatus.close) {
-                item.item.status = MineItemStatus.flag;
-              }
-            });
-            isProcessing = true;
-            setTimeout(() => {
-              store.dispatch(autoSweepMineDoing());
-            }, timeout);
-          } else {
-            // Otherwise opened < total - mines: need inference
-
-            // console.log(current(clickItem));
-
-            // m choose n
-            // Neighbors still closed and unflagged
-            const maybeCount = aroundCloseCount;
-            // Surrounding unflagged mine count
-            const maybeMineCount = aroundMineCount - aroundFlagCount;
-
-            /**
-             * Case 1
-             * flag + close > mine count
-             * close count is 2, mine count - flag count is 1
-             * A 2-of-1 situation
-             */
-            if (maybeCount === 2 && maybeMineCount === 1) {
-              const indexes = aroundItems
-                .filter((item) => item.item.status === MineItemStatus.close)
-                .map((item) => item.index)
-                .sort((a, b) => a - b);
-              indexes.forEach((index) => {
-                const others = state.group_2_1.get(index);
-                if (others === undefined) {
-                  state.group_2_1.set(index, [indexes]);
-                  isPreProcessing = true;
-                } else {
-                  if (findIndex(others, (o) => isEqual(o, indexes)) === -1) {
-                    others.push(indexes);
-                    isPreProcessing = true;
-                  }
-                }
-              });
-              // console.log(state.group_2_1.entries());
-            } else if (maybeMineCount === 1 || maybeCount - maybeMineCount === 1) {
-              // For 3-of-1, check if a 2-of-1 subset exists
-              // If a pair is 2-of-1, the third cell is safe
-
-              const closeItems = aroundItems.filter((item) => item.item.status === MineItemStatus.close);
-              const closeItemsIndexes = closeItems.map((item) => item.index);
-              // console.log(`1111 clickIndex${clickIndex} maybeCount${maybeCount} maybeMineCount${maybeMineCount} closeItemsIndexes ${closeItemsIndexes}`);
-              for (let j = 0; j < closeItems.length; j++) {
-                // console.log(closeItems.filter((item, index) => index !== j).map((item) => current(item.item.group_2_1)))
-                const indexes_arr = state.group_2_1.get(closeItems[j].index);
-                // console.log('1122', j, indexes_arr)
-                if (indexes_arr === undefined) continue;
-
-                const indexes = indexes_arr.find((indexes) => {
-                  // Every element of indexes is contained in closeItemsIndexes
-                  return difference(indexes, closeItemsIndexes).length === 0;
-                });
-                if (!indexes) {
-                  // console.log('2222', clickIndex, closeItemsIndexes, closeItems[j].index, indexes_arr);
-                  continue;
-                }
-
-                // These two are a pair
-                // The other index is empty
-                const otherIndexes = difference(closeItemsIndexes, indexes);
-                isProcessing = true;
-
-                const ifOtherIndexIsMine = maybeMineCount === 1 ? false : true;
-                // console.log('3333', clickIndex, closeItemsIndexes, closeItems[j].index, indexes_arr, otherIndexes);
-
-                setTimeout(() => {
-                  if (ifOtherIndexIsMine) {
-                    store.dispatch(flagMulti({ clickIndexes: otherIndexes }));
-                  } else {
-                    store.dispatch(openMulti({ clickIndexes: otherIndexes }));
-                  }
-                  setTimeout(() => {
-                    store.dispatch(autoSweepMineDoing());
-                  }, timeout);
-                }, timeout);
-                break;
-              }
-            }
-          }
-        }
-
-        if (isProcessing) {
-          break;
-        }
+      const move = findNextMove(state.mines_actual, BOARD.mines, state.autoGuess);
+      if (move === null) {
+        // Nothing certain (and guessing is off): stop and let the UI show the hint
+        state.autoSweepStuck = true;
+        return;
       }
-      if (!isProcessing && isPreProcessing) {
-        // If nothing processed but we have preprocessing, trigger another pass
-        setTimeout(() => {
-          store.dispatch(autoSweepMineDoing());
-        }, timeout);
+      state.autoSweepStuck = false;
+
+      if (move.type === 'flag') {
+        slice.caseReducers.flagMulti(state, {
+          type: 'mineSweeper/flagMulti',
+          payload: { clickIndexes: move.indexes },
+        });
+      } else {
+        slice.caseReducers.openMulti(state, {
+          type: 'mineSweeper/openMulti',
+          payload: { clickIndexes: move.indexes },
+        });
       }
 
-      if (!isProcessing && !isPreProcessing) {
-        // Neither processed nor preprocessed this round; algorithm is stuck, waiting for user
-      }
-
-      state.mines_actual = [...state.mines_actual];
-      state.mines_matrix = chunk(state.mines_actual, BOARD.cols);
-
-      return state;
+      state.autoSweepProgress += 1;
     },
   },
 });
 
-const { gameFail, gameSuccess, openMulti, flagMulti } = slice.actions;
-export const { initGame, handleMouseEvent, autoSweepMine, autoSweepMineDoing } = slice.actions;
+type RootState = ReturnType<typeof store.getState>;
+type AppThunk = ThunkAction<void, RootState, unknown, AnyAction>;
+
+// Timer and generation of the auto-sweep loop.
+// Resetting or restarting bumps the generation, so an in-flight timer chain cannot touch a new game.
+let autoSweepTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSweepGeneration = 0;
+
+const clearAutoSweepTimer = () => {
+  if (autoSweepTimer !== null) {
+    clearTimeout(autoSweepTimer);
+    autoSweepTimer = null;
+  }
+};
+
+const scheduleAutoSweep = (generation: number) => {
+  autoSweepTimer = setTimeout(() => {
+    autoSweepTimer = null;
+    if (generation !== autoSweepGeneration) return;
+
+    const before = store.getState().mineSweeper;
+    if (before.gameStatus !== MineSweeperStatus.doing) return;
+
+    store.dispatch(autoSweepStep());
+
+    const after = store.getState().mineSweeper;
+    if (after.gameStatus !== MineSweeperStatus.doing) return;
+    // No progress means the solver is stuck; stop the loop.
+    if (after.autoSweepProgress === before.autoSweepProgress) return;
+
+    scheduleAutoSweep(generation);
+  }, store.getState().mineSweeper.autoSweepDelay);
+};
+
+export const cancelAutoSweep = (): AppThunk => () => {
+  autoSweepGeneration += 1;
+  clearAutoSweepTimer();
+};
+
+export const resetGame = (): AppThunk => (dispatch) => {
+  dispatch(cancelAutoSweep());
+  dispatch(initGame());
+};
+
+/**
+ * Auto sweep: reset the game, click the center cell, then start sweeping
+ */
+export const autoSweepMine = (): AppThunk => (dispatch) => {
+  dispatch(cancelAutoSweep());
+  const generation = autoSweepGeneration;
+
+  dispatch(initGame());
+  // Opening move
+  dispatch(
+    handleMouseEvent({
+      clickIndex: toIndex(Math.floor(BOARD.rows / 2), Math.floor(BOARD.cols / 2)),
+      button: ClickButtonType.left,
+    })
+  );
+
+  scheduleAutoSweep(generation);
+};
+
+/**
+ * Resume a paused or stuck auto sweep from the current board
+ */
+export const resumeAutoSweep = (): AppThunk => (dispatch) => {
+  dispatch(cancelAutoSweep());
+  const generation = autoSweepGeneration;
+  scheduleAutoSweep(generation);
+};
+
+export const { initGame, handleMouseEvent, autoSweepStep, setAutoGuess, setAutoSweepDelay } = slice.actions;
 
 export default slice.reducer;

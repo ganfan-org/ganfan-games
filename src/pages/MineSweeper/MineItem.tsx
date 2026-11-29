@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { store } from '../../state/store';
 import { useStore } from '../../state/storeHooks';
 import { MineItem, MineItemStatus, MineSweeperStatus } from '../../types/mine-sweeper';
@@ -14,8 +15,9 @@ const colors: Record<string, string> = {
   8: 'RGBA(172, 9, 13, 1.00)',
 };
 
-export function MineItemComponent({ mine }: { mine: MineItem; x: number; y: number }) {
-  const { gameStatus } = useStore(({ mineSweeper }) => mineSweeper);
+export const MineItemComponent = memo(function MineItemComponent({ mine }: { mine: MineItem }) {
+  // Subscribe to the game status only; the cell itself re-renders through the memoized `mine` prop.
+  const gameStatus = useStore(({ mineSweeper }) => mineSweeper.gameStatus);
 
   /**
    * Two visual states: open or closed
@@ -108,10 +110,6 @@ export function MineItemComponent({ mine }: { mine: MineItem; x: number; y: numb
       }}
     >
       <span style={{ color: colors[text] }}>{text}</span>
-
-      {/* <Tooltip title={`${x}, ${y}, ${mine.index}`}>
-        <span style={{ color: colors[text] }}>{text || '.'}</span>
-      </Tooltip> */}
     </div>
   );
-}
+});
