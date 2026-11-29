@@ -2,7 +2,7 @@ import { createSlice, PayloadAction, ThunkAction, AnyAction } from '@reduxjs/too
 import { MineItem, MineSweeperStatus, MineItemStatus, ClickButtonType } from '../../types/mine-sweeper';
 import { shuffle } from 'lodash';
 import { store } from '../../state/store';
-import { BOARD, CELL_COUNT, NEIGHBORS, findNextMove, toIndex } from './MineSweeper.solver';
+import { BOARD, CELL_COUNT, NEIGHBORS, findNextMove } from './MineSweeper.solver';
 
 export { BOARD };
 
@@ -65,6 +65,8 @@ export interface MineSweeperGameState {
   autoSweepFocus: number | null;
   // Simulated mouse cursor position and travel time, for human-like playback
   autoCursor: number | null;
+  // True while the cursor is sitting on the reset button and about to start a game
+  autoCursorReset: boolean;
   autoCursorTravel: number;
   // True when auto-sweep stopped because nothing could be deduced.
   autoSweepStuck: boolean;
@@ -95,6 +97,7 @@ const createInitialState: () => MineSweeperGameState = () => {
     simulateMouse: storedSettings.simulateMouse,
     autoSweepFocus: null,
     autoCursor: null,
+    autoCursorReset: false,
     autoCursorTravel: 0,
     autoSweepStuck: false,
   };
@@ -133,6 +136,10 @@ const slice = createSlice({
       next.autoGuess = state.autoGuess;
       next.autoSweepDelay = state.autoSweepDelay;
       next.simulateMouse = state.simulateMouse;
+      // Keep the simulated cursor where it stopped
+      next.autoCursor = state.autoCursor;
+      next.autoCursorReset = state.autoCursorReset;
+      next.autoCursorTravel = state.autoCursorTravel;
       return next;
     },
     setAutoGuess: (state: MineSweeperGameState, action: PayloadAction<boolean>) => {
@@ -147,6 +154,11 @@ const slice = createSlice({
     },
     showAutoCursor: (state: MineSweeperGameState, action: PayloadAction<{ index: number; travel: number }>) => {
       state.autoCursor = action.payload.index;
+      state.autoCursorReset = false;
+      state.autoCursorTravel = action.payload.travel;
+    },
+    setAutoCursorReset: (state: MineSweeperGameState, action: PayloadAction<{ travel: number }>) => {
+      state.autoCursorReset = true;
       state.autoCursorTravel = action.payload.travel;
     },
     gameSuccess: (state: MineSweeperGameState) => {
@@ -475,29 +487,45 @@ export const resetGame = (): AppThunk => (dispatch) => {
  * Pause after resetting, so the fresh board is visible before the opening click.
  */
 const OPENING_DELAY = 400;
+const RESET_CLICK_TRAVEL = 220;
+const OPENING_TRAVEL = 260;
 
 /**
- * Auto sweep: show a fresh board first, then click the center cell and start sweeping
+ * Auto sweep: click the reset button like a human, then open a random cell and sweep.
  */
 export const autoSweepMine = (): AppThunk => (dispatch) => {
   dispatch(cancelAutoSweep());
   const generation = autoSweepGeneration;
 
-  dispatch(initGame());
-  const clickIndex = toIndex(Math.floor(BOARD.rows / 2), Math.floor(BOARD.cols / 2));
-  // Park the simulated cursor on the opening cell while the fresh board is shown
-  dispatch(showAutoCursor({ index: clickIndex, travel: 0 }));
+  // 1) Move the cursor to the smiley and click it to start a fresh game
+  dispatch(setAutoCursorReset({ travel: RESET_CLICK_TRAVEL }));
 
   autoSweepTimer = setTimeout(() => {
     autoSweepTimer = null;
     if (generation !== autoSweepGeneration) return;
-    // The user started the game manually in the meantime
-    if (store.getState().mineSweeper.gameStatus !== MineSweeperStatus.init) return;
 
-    // Opening move
-    dispatch(handleMouseEvent({ clickIndex, button: ClickButtonType.left }));
-    scheduleAutoSweep(generation);
-  }, OPENING_DELAY);
+    dispatch(initGame());
+
+    autoSweepTimer = setTimeout(() => {
+      autoSweepTimer = null;
+      if (generation !== autoSweepGeneration) return;
+      // The user started the game manually in the meantime
+      if (store.getState().mineSweeper.gameStatus !== MineSweeperStatus.init) return;
+
+      // 2) Move to a random cell and click it
+      const clickIndex = Math.floor(Math.random() * CELL_COUNT);
+      dispatch(showAutoCursor({ index: clickIndex, travel: OPENING_TRAVEL }));
+
+      autoSweepTimer = setTimeout(() => {
+        autoSweepTimer = null;
+        if (generation !== autoSweepGeneration) return;
+        if (store.getState().mineSweeper.gameStatus !== MineSweeperStatus.init) return;
+
+        dispatch(handleMouseEvent({ clickIndex, button: ClickButtonType.left }));
+        scheduleAutoSweep(generation);
+      }, OPENING_TRAVEL);
+    }, OPENING_DELAY);
+  }, RESET_CLICK_TRAVEL);
 };
 
 /**
@@ -517,6 +545,7 @@ export const {
   setAutoSweepDelay,
   setSimulateMouse,
   showAutoCursor,
+  setAutoCursorReset,
 } = slice.actions;
 
 export default slice.reducer;

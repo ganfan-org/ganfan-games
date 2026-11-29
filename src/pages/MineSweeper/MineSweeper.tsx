@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { chunk } from 'lodash';
 import { dispatchOnCall, store } from '../../state/store';
 import { useStoreWithInitializer } from '../../state/storeHooks';
@@ -33,11 +33,51 @@ export function MineSweeperGame() {
     simulateMouse,
     autoSweepStuck,
     autoCursor,
+    autoCursorReset,
     autoCursorTravel,
   } = useStoreWithInitializer(({ mineSweeper }) => mineSweeper, dispatchOnCall(initGame()));
 
   // Derived view of the board; recomputed only when a cell actually changes.
   const mines_matrix = useMemo(() => chunk(mines_actual, BOARD.cols), [mines_actual]);
+
+  const gameRef = useRef<HTMLDivElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const startButtonRef = useRef<HTMLButtonElement>(null);
+  const [cursorPosition, setCursorPosition] = useState<{ left: number; top: number } | null>(null);
+
+  // The cursor stays parked where it stopped, even after the game ends
+  const showCursor = simulateMouse && (autoCursorReset || autoCursor !== null);
+
+  // Keep the simulated cursor aligned with the board or the reset button
+  useLayoutEffect(() => {
+    if (!showCursor) {
+      setCursorPosition(null);
+      return;
+    }
+
+    const container = gameRef.current;
+    if (!container) return;
+    const containerRect = container.getBoundingClientRect();
+
+    if (autoCursorReset || autoCursor === null) {
+      const button = startButtonRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      setCursorPosition({
+        left: rect.left - containerRect.left + rect.width / 2,
+        top: rect.top - containerRect.top + rect.height / 2,
+      });
+      return;
+    }
+
+    const board = boardRef.current;
+    if (!board) return;
+    const rect = board.getBoundingClientRect();
+    setCursorPosition({
+      left: rect.left - containerRect.left + (autoCursor % BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
+      top: rect.top - containerRect.top + Math.floor(autoCursor / BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
+    });
+  }, [showCursor, autoCursorReset, autoCursor]);
 
   // Stop the auto-sweep loop when leaving the page.
   useEffect(() => {
@@ -79,7 +119,7 @@ export function MineSweeperGame() {
 
   return (
     <AppShell title='Minesweeper' wide>
-      <div className='mine-sweeper-game'>
+      <div className='mine-sweeper-game' ref={gameRef}>
         <div className='mine-sweeper-scroll'>
           <div className='mine-sweeper-content'>
             <div className='mine-sweeper-controller-wrapper wrapper'>
@@ -88,6 +128,7 @@ export function MineSweeperGame() {
                 <div className='start-btn'>
                   <button
                     type='button'
+                    ref={startButtonRef}
                     onClick={() => {
                       store.dispatch(resetGame());
                     }}
@@ -99,7 +140,7 @@ export function MineSweeperGame() {
               </div>
             </div>
             <div className='mine-sweeper-body-wrapper wrapper'>
-              <div className='mine-sweeper-body'>
+              <div className='mine-sweeper-body' ref={boardRef}>
                 {mines_matrix.map((row) => {
                   return (
                     <div key={row[0].id} className='row' style={{ display: 'flex' }}>
@@ -109,26 +150,6 @@ export function MineSweeperGame() {
                     </div>
                   );
                 })}
-                {simulateMouse && autoCursor !== null && gameStatus === MineSweeperStatus.doing ? (
-                  <div
-                    className='mine-sweeper-cursor'
-                    style={{
-                      left: (autoCursor % BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
-                      top: Math.floor(autoCursor / BOARD.cols) * CELL_SIZE + CELL_SIZE / 2,
-                      transitionDuration: `${autoCursorTravel}ms`,
-                    }}
-                  >
-                    <svg width='18' height='24' viewBox='0 0 18 24' aria-hidden='true'>
-                      <path
-                        d='M2 2 L2 18 L6.5 14 L9.5 21 L12.5 19.5 L9.5 13 L15 13 Z'
-                        fill='#ffffff'
-                        stroke='#2d3b36'
-                        strokeWidth='1.5'
-                        strokeLinejoin='round'
-                      />
-                    </svg>
-                  </div>
-                ) : null}
               </div>
             </div>
           </div>
@@ -192,6 +213,26 @@ export function MineSweeperGame() {
             </div>
           </section>
         </div>
+        {showCursor && cursorPosition !== null ? (
+          <div
+            className='mine-sweeper-cursor'
+            style={{
+              left: cursorPosition.left,
+              top: cursorPosition.top,
+              transitionDuration: `${autoCursorTravel}ms`,
+            }}
+          >
+            <svg width='18' height='24' viewBox='0 0 18 24' aria-hidden='true'>
+              <path
+                d='M2 2 L2 18 L6.5 14 L9.5 21 L12.5 19.5 L9.5 13 L15 13 Z'
+                fill='#ffffff'
+                stroke='#2d3b36'
+                strokeWidth='1.5'
+                strokeLinejoin='round'
+              />
+            </svg>
+          </div>
+        ) : null}
       </div>
     </AppShell>
   );
