@@ -103,4 +103,51 @@
   margin-top: 24px;
   text-align: center;
 }
+.mine-sweeper-panels {
+  box-sizing: border-box;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  grid-gap: 16px;
+  gap: 16px;
+  width: 100%;
+  max-width: 906px;
+  margin: 24px auto 0;
+}
+.mine-sweeper-panel {
+  box-sizing: border-box;
+  padding: 16px 18px;
+  background: var(--app-surface);
+  border: 1px solid var(--app-border);
+  border-radius: var(--app-radius);
+  box-shadow: var(--app-shadow);
+}
+.mine-sweeper-panel-title {
+  margin: 0 0 10px;
+  color: var(--app-text-secondary);
+  font-size: 13px;
+  font-weight: 600;
+}
+.mine-sweeper-rules {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--app-text);
+  font-size: 13px;
+  line-height: 1.7;
+}
+.mine-sweeper-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--app-text);
+  font-size: 13px;
+}
+.mine-sweeper-setting + .mine-sweeper-setting {
+  margin-top: 12px;
+}
+@media (max-width: 720px) {
+  .mine-sweeper-panels {
+    grid-template-columns: 1fr;
+  }
+}
 
