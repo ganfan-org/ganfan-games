@@ -35,7 +35,12 @@ export const NEIGHBORS: ReadonlyArray<ReadonlyArray<number>> = Array.from({ leng
   return result;
 });
 
-export type SweepMove = { type: 'open'; indexes: number[] } | { type: 'flag'; indexes: number[] };
+export type SweepMove = {
+  type: 'open' | 'flag';
+  indexes: number[];
+  // The revealed cell this move was deduced from, used to keep the sweep local
+  from?: number;
+};
 
 /**
  * A revealed number cell: exactly `mines` of `cells` are mines.
@@ -45,6 +50,8 @@ interface Constraint {
   cells: number[];
   mines: number;
   cellSet: Set<number>;
+  // Index of the revealed number cell that produced this constraint
+  origin: number;
 }
 
 const buildConstraints = (items: readonly MineItem[]): Constraint[] => {
@@ -69,7 +76,7 @@ const buildConstraints = (items: readonly MineItem[]): Constraint[] => {
     // Conflicting flags make this constraint unusable
     if (mines < 0 || mines > cells.length) continue;
 
-    constraints.push({ cells, mines, cellSet: new Set(cells) });
+    constraints.push({ cells, mines, cellSet: new Set(cells), origin: index });
   }
 
   return constraints;
@@ -91,9 +98,28 @@ const subtract = (small: Constraint, large: Constraint): SweepMove | null => {
 
   const mines = large.mines - small.mines;
   if (mines < 0 || mines > rest.length) return null;
-  if (mines === 0) return { type: 'open', indexes: rest };
-  if (mines === rest.length) return { type: 'flag', indexes: rest };
+  if (mines === 0) return { type: 'open', indexes: rest, from: large.origin };
+  if (mines === rest.length) return { type: 'flag', indexes: rest, from: large.origin };
   return null;
+};
+
+/**
+ * Chebyshev distance from a focus cell to the closest cell of a move.
+ * Without a focus (fresh board), keeps the natural scan order.
+ */
+const distanceTo = (cells: number[], focus: number | null): number => {
+  if (focus === null) return 0;
+
+  const focusRow = Math.floor(focus / BOARD.cols);
+  const focusCol = focus % BOARD.cols;
+  let best = Infinity;
+  for (let i = 0; i < cells.length; i++) {
+    const row = Math.floor(cells[i] / BOARD.cols);
+    const col = cells[i] % BOARD.cols;
+    const distance = Math.max(Math.abs(row - focusRow), Math.abs(col - focusCol));
+    if (distance < best) best = distance;
+  }
+  return best;
 };
 
 /**
@@ -107,7 +133,8 @@ const guessMove = (
   closed: number[],
   remainingMines: number,
   constraints: Constraint[],
-  probabilities: Map<number, number>
+  probabilities: Map<number, number>,
+  focus: number | null
 ): SweepMove | null => {
   if (closed.length === 0) return null;
 
@@ -124,12 +151,19 @@ const guessMove = (
   const average = freeCellAverage(closed, remainingMines, probabilities);
   let bestIndex = -1;
   let bestProbability = Infinity;
+  let bestDistance = Infinity;
   for (let i = 0; i < closed.length; i++) {
     const index = closed[i];
     const exact = probabilities.get(index);
     const probability = exact !== undefined ? exact : estimates[index] < 0 ? average : estimates[index];
-    if (probability < bestProbability) {
+    const distance = distanceTo([index], focus);
+    if (probability < bestProbability - 1e-12) {
       bestProbability = probability;
+      bestDistance = distance;
+      bestIndex = index;
+    } else if (Math.abs(probability - bestProbability) <= 1e-12 && distance < bestDistance) {
+      // Equally safe: stay near the area currently being worked on
+      bestDistance = distance;
       bestIndex = index;
     }
   }
@@ -538,26 +572,59 @@ const analyzeFrontier = (constraints: Constraint[], closed: number[], remainingM
 /**
  * Find the next move.
  * Purely logical: certain moves never look at `is_mine`, so they are always correct
- * under the current flags. When nothing is certain and `allowGuess` is true, it opens
- * the statistically safest cell instead of stopping.
+ * under the current flags. When several moves are available, the closest one to
+ * `focus` (the area currently being worked on) wins, so the sweep expands locally
+ * like a human instead of hopping around the board.
  */
-export function findNextMove(items: readonly MineItem[], totalMines: number, allowGuess: boolean): SweepMove | null {
+export function findNextMove(
+  items: readonly MineItem[],
+  totalMines: number,
+  allowGuess: boolean,
+  focus: number | null = null
+): SweepMove | null {
   const constraints = buildConstraints(items);
+
+  let bestMove: SweepMove | null = null;
+  let bestDistance = Infinity;
 
   // Basic rule: all cells safe, or all cells mines
   for (let i = 0; i < constraints.length; i++) {
     const constraint = constraints[i];
-    if (constraint.mines === 0) return { type: 'open', indexes: constraint.cells };
-    if (constraint.mines === constraint.cells.length) return { type: 'flag', indexes: constraint.cells };
+    let candidate: SweepMove | null = null;
+    if (constraint.mines === 0) {
+      candidate = { type: 'open', indexes: constraint.cells, from: constraint.origin };
+    } else if (constraint.mines === constraint.cells.length) {
+      candidate = { type: 'flag', indexes: constraint.cells, from: constraint.origin };
+    }
+    if (candidate === null) continue;
+
+    const distance = distanceTo(candidate.indexes, focus);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestMove = candidate;
+    }
   }
+  if (bestMove !== null) return bestMove;
 
   // Subset rule: A ⊆ B implies B \ A contains (minesB - minesA) mines
   for (let a = 0; a < constraints.length; a++) {
     for (let b = a + 1; b < constraints.length; b++) {
-      const move = subtract(constraints[a], constraints[b]) || subtract(constraints[b], constraints[a]);
-      if (move) return move;
+      const candidates: Array<SweepMove | null> = [
+        subtract(constraints[a], constraints[b]),
+        subtract(constraints[b], constraints[a]),
+      ];
+      for (let c = 0; c < candidates.length; c++) {
+        const candidate = candidates[c];
+        if (candidate === null) continue;
+        const distance = distanceTo(candidate.indexes, focus);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          bestMove = candidate;
+        }
+      }
     }
   }
+  if (bestMove !== null) return bestMove;
 
   // Global rule: remaining mines versus remaining covered cells
   const closed: number[] = [];
@@ -577,14 +644,30 @@ export function findNextMove(items: readonly MineItem[], totalMines: number, all
   // catches deductions the subset rule misses, including cases that only work
   // out when the remaining mines are distributed across components.
   const analysis = analyzeFrontier(constraints, closed, remainingMines);
-  if (analysis.certainMines.length > 0) {
-    return { type: 'flag', indexes: [Math.min(...analysis.certainMines)] };
+
+  let nearest: number | null = null;
+  let nearestDistance = Infinity;
+  for (let i = 0; i < analysis.certainMines.length; i++) {
+    const distance = distanceTo([analysis.certainMines[i]], focus);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = analysis.certainMines[i];
+    }
   }
-  if (analysis.certainSafe.length > 0) {
-    return { type: 'open', indexes: [Math.min(...analysis.certainSafe)] };
+  if (nearest !== null) return { type: 'flag', indexes: [nearest] };
+
+  nearest = null;
+  nearestDistance = Infinity;
+  for (let i = 0; i < analysis.certainSafe.length; i++) {
+    const distance = distanceTo([analysis.certainSafe[i]], focus);
+    if (distance < nearestDistance) {
+      nearestDistance = distance;
+      nearest = analysis.certainSafe[i];
+    }
   }
+  if (nearest !== null) return { type: 'open', indexes: [nearest] };
 
   // Nothing certain: guess instead of stalling, when allowed
   if (!allowGuess) return null;
-  return guessMove(items, closed, remainingMines, constraints, analysis.probabilities);
+  return guessMove(items, closed, remainingMines, constraints, analysis.probabilities, focus);
 }

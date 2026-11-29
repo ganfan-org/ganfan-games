@@ -55,6 +55,8 @@ export interface MineSweeperGameState {
   autoGuess: boolean;
   // Delay between two auto-sweep steps, in milliseconds.
   autoSweepDelay: number;
+  // Cell the sweep is currently working around; keeps moves spatially local
+  autoSweepFocus: number | null;
   // True when auto-sweep stopped because nothing could be deduced.
   autoSweepStuck: boolean;
 }
@@ -81,6 +83,7 @@ const createInitialState: () => MineSweeperGameState = () => {
     autoSweepProgress: 0,
     autoGuess: storedSettings.autoGuess,
     autoSweepDelay: storedSettings.autoSweepDelay,
+    autoSweepFocus: null,
     autoSweepStuck: false,
   };
 };
@@ -170,6 +173,7 @@ const slice = createSlice({
       state.gameStatus = MineSweeperStatus.doing;
       state.start_time = new Date();
       state.autoSweepStuck = false;
+      state.autoSweepFocus = clickIndex;
 
       slice.caseReducers.clickLeft(state, action);
     },
@@ -302,6 +306,7 @@ const slice = createSlice({
 
       // A manual action invalidates the previous "stuck" hint
       state.autoSweepStuck = false;
+      state.autoSweepFocus = action.payload.clickIndex;
 
       if (button === ClickButtonType.left) {
         slice.caseReducers.clickLeft(state, action);
@@ -324,13 +329,16 @@ const slice = createSlice({
       // Bail out if the game has already ended
       if (state.gameStatus !== MineSweeperStatus.doing) return;
 
-      const move = findNextMove(state.mines_actual, BOARD.mines, state.autoGuess);
+      const move = findNextMove(state.mines_actual, BOARD.mines, state.autoGuess, state.autoSweepFocus);
       if (move === null) {
         // Nothing certain (and guessing is off): stop and let the UI show the hint
         state.autoSweepStuck = true;
         return;
       }
       state.autoSweepStuck = false;
+
+      // Continue from the clue that produced this move, so the sweep stays local.
+      state.autoSweepFocus = move.from !== undefined ? move.from : move.indexes[0];
 
       if (move.type === 'flag') {
         slice.caseReducers.flagMulti(state, {
